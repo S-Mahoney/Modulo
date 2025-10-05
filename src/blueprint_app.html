@@ -1,0 +1,1466 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Blueprint Runner (venvs + local runner + zoom/pan)</title>
+<style>
+  :root {
+    --bg: #0f1220;
+    --panel: #151830;
+    --panel-2: #111325;
+    --accent: #52d1ff;
+    --accent-2: #7afcff;
+    --text: #e6ebff;
+    --muted: #9aa3c7;
+    --port: #1c254a;
+    --port-dot: #52d1ff;
+    --border: #273055;
+    --shadow: 0 6px 18px rgba(0,0,0,.35);
+    --venv-border: #3a446f;
+    --venv-bg: #0a0e1e99;
+    --ok: #4ade80;
+    --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background: radial-gradient(1200px 600px at 50% -200px,#1a1f40 0%, var(--bg) 45%, #080a16 100%); color: var(--text); font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial; }
+  .app { display: grid; grid-template-columns: 380px 1fr; grid-template-rows: auto 1fr; grid-template-areas: "top top" "side main"; height: 100%; gap: 10px; padding: 10px; }
+  .topbar { grid-area: top; background: linear-gradient(180deg, #1a1f3d, #12162c); border: 1px solid var(--border); border-radius: 14px; padding: 10px 12px; display: flex; align-items: center; gap: 10px; box-shadow: var(--shadow); flex-wrap: wrap;}
+  .btn { border: 1px solid var(--accent); background: linear-gradient(180deg, rgba(82,209,255,.15), rgba(122,252,255,.05)); color: var(--text); padding: 8px 12px; border-radius: 10px; cursor: pointer; font-weight: 600; letter-spacing:.2px; }
+  .btn.small { padding: 6px 8px; font-size: 12px; }
+  .btn:active { transform: translateY(1px); }
+  .pill { padding: 6px 10px; border-radius: 10px; background: var(--panel); border: 1px solid var(--border); color: var(--muted); }
+  .pill.input { padding: 6px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); }
+  .pill input { all: unset; color: inherit; }
+  .side { grid-area: side; background: linear-gradient(180deg, #12162c, #0e1124); border: 1px solid var(--border); border-radius: 14px; padding: 10px; display:flex; flex-direction: column; gap: 8px; min-height: 0; box-shadow: var(--shadow); }
+  .section-title { font-size: 12px; letter-spacing: .1em; color: var(--muted); text-transform: uppercase; padding: 4px 6px; border-bottom: 1px dashed var(--border); margin-bottom: 6px; }
+  .list { overflow: auto; min-height: 0; border-radius: 10px; border: 1px solid var(--border); background: var(--panel-2); }
+  .func-item { border-bottom: 1px solid rgba(255,255,255,.04); padding: 10px; display:flex; flex-direction: column; gap: 6px; }
+  .func-name { font-weight: 700; color: var(--accent-2); }
+  .func-sig { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #d8e0ff; font-size: 12px; }
+  .func-meta { display:flex; gap: 8px; flex-wrap: wrap; }
+  .chip { font-size: 11px; color: var(--muted); background: #0b0e1d; border: 1px solid var(--border); padding: 3px 6px; border-radius: 999px; }
+
+  .main { grid-area: main; position: relative; overflow: hidden; border-radius: 14px; border: 1px solid var(--border); background: repeating-linear-gradient(0deg, #0b0f22, #0b0f22 24px, #0d132a 24px, #0d132a 48px), radial-gradient(800px 400px at 90% -100px, rgba(82,209,255,.08), transparent); box-shadow: var(--shadow); }
+  .canvas { position: absolute; inset: 0; overflow: hidden; }
+  .node-layer { position:absolute; inset:0; transform-origin: 0 0; }
+  .canvas.panning, .canvas.space-ready { cursor: grab; }
+  .canvas.panning.active { cursor: grabbing; }
+
+  /* Wires overlay (not transformed; we redraw on pan/zoom) */
+  #wireSvg { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:1; }
+  .wire { fill:none; stroke: var(--accent-2); stroke-width: 2; filter: drop-shadow(0 0 6px rgba(122,252,255,.4)); }
+  .wire.preview { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 8 8; opacity: .85; }
+
+  /* Venvs */
+  .venv { position:absolute; top:120px; left:120px; width:380px; height:260px; border:2px dashed var(--venv-border); background: var(--venv-bg); border-radius: 14px; overflow: hidden; z-index: 2; pointer-events:none; }
+  .venv-header, .venv-resize, .venv-info { pointer-events:auto; }
+  .venv-header { position: relative; z-index: 30; display:flex; align-items:center; justify-content: space-between; gap:10px; padding:8px 10px; background: linear-gradient(180deg, rgba(122,252,255,.12), rgba(122,252,255,0)); border-bottom: 1px dashed var(--venv-border); border-top-left-radius:14px; border-top-right-radius:14px; }
+  .venv-title { font-weight: 800; letter-spacing:.3px; color:#9dd0ff; display:flex; gap:8px; align-items:center; }
+  .venv-meta { font-size:12px; color:#c3d8ff; opacity:.9; }
+  .venv-header .btn.small { margin-left: 6px; }
+  .venv-body { position:relative; height: calc(100% - 48px); }
+  .venv-info { position:absolute; right:10px; top:10px; max-width: 55%; background:#0b1226; border:1px solid var(--border); border-radius:10px; padding:8px; display:none; max-height: 80%; overflow:auto; box-shadow: var(--shadow); z-index: 40; }
+  .venv-info.open { display:block; }
+  .venv-resize { position:absolute; width:14px; height:14px; right:4px; bottom:4px; border-radius:4px; background:#0b1226; border:1px solid var(--border); z-index: 35; cursor:nwse-resize; box-shadow: var(--shadow); }
+  .venv-footer-hint { position:absolute; bottom:6px; left:10px; font-size:11px; color:#9aa3c7; opacity:.9; }
+
+  /* Nodes */
+  .node { position:absolute; min-width: 240px; max-width: 540px; background: linear-gradient(180deg, #0e1326, #0a0f20); border: 1px solid var(--border); border-radius: 16px; box-shadow: 0 20px 40px rgba(0,0,0,.45); z-index: 10; }
+  .node-header { padding: 10px 12px; background: linear-gradient(180deg, rgba(82,209,255,.12), rgba(82,209,255,0)); border-bottom: 1px solid var(--border); border-top-left-radius: 16px; border-top-right-radius: 16px; display:flex; align-items:center; justify-content: space-between; gap: 10px; }
+  .node-title { font-weight: 800; color: var(--accent); letter-spacing:.3px; display:flex; align-items:center; gap:8px; }
+  .venv-badge { font-size: 10px; background:#0a1a2e; border:1px solid #27406b; padding:2px 6px; border-radius:999px; color:#9dd0ff; }
+  .node-body { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 10px; }
+  .ports { display:flex; flex-direction: column; gap: 6px; }
+  .port { display:flex; align-items: center; gap: 8px; background: var(--port); padding: 6px 8px; border-radius: 10px; border: 1px solid var(--border); cursor: crosshair; }
+  .port .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--port-dot); box-shadow: 0 0 12px rgba(82,209,255,.6); transition: transform .12s ease; }
+  .port .label { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #d7e8ff; }
+  .port.selected { outline: 1px dashed var(--accent-2); }
+  .port.in .dot { margin-right: 0; }
+  .port.out { justify-content: flex-end; }
+  .port.out .label { order: 1; }
+  .port.out .dot { order: 2; }
+  .node-footer { padding: 8px 10px; border-top: 1px dashed var(--border); color: var(--muted); font-size: 12px; border-bottom-left-radius: 16px; border-bottom-right-radius: 16px; }
+  .drag-handle { cursor: move; touch-action: none; user-select: none; -webkit-user-drag: none; }
+  .node.ghost { transform: scale(1.02); filter: drop-shadow(0 14px 22px rgba(0,0,0,.45)); }
+  .ghost { opacity: .6; }
+
+  /* Display node */
+  .display-wrap { grid-column: 1 / span 2; background:#0b1226; border:1px solid var(--border); border-radius:12px; padding:8px; min-height:140px; position:relative; }
+  .display-toolbar { position:absolute; right:8px; top:8px; display:flex; gap:6px; align-items:center; }
+  .display-slot { min-height:120px; max-height:360px; overflow:auto; display:flex; align-items:center; justify-content:center; padding:8px; border-radius:8px; }
+  .display-slot canvas, .display-slot img, .display-slot video, .display-slot table { max-width:100%; }
+  .display-slot table { border-collapse: collapse; font-size:12px; }
+  .display-slot td, .display-slot th { border:1px solid #2a365f; padding:4px 6px; }
+  .status-dot { width:8px; height:8px; border-radius:999px; display:inline-block; background: var(--warn); }
+  .zoom-badge { font-size: 12px; color: var(--muted); }
+
+  /* Toast */
+  .toast { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); background:#0b1226; border:1px solid var(--border); padding:10px 14px; border-radius:10px; box-shadow: var(--shadow); color:#d7e8ff; font-size:13px; display:none; z-index:9999; }
+  .toast.show { display:block; }
+</style>
+</head>
+<body>
+  <div class="app">
+    <div class="topbar">
+      <label class="btn" for="fileInput">Load Script</label>
+      <input id="fileInput" type="file" accept=".py,.cpp,.hpp,.h,.cc,.cxx,.c,.ixx,.hh" hidden />
+      <span id="fileName" class="pill">No file loaded</span>
+
+      <button id="addVenvBtn" class="btn">Add venv</button>
+      <input id="venvPicker" type="file" hidden webkitdirectory directory />
+
+      <button id="addDisplayBtn" class="btn">Add Display</button>
+      <button id="addInputBtn" class="btn">Add Input</button>
+
+      <button id="exportBtn" class="btn">Export Manifest</button>
+
+      <button id="runBtn" class="btn">Run</button>
+      <label class="pill"><input id="watchToggle" type="checkbox" /> Watch results</label>
+
+      <span class="pill input">
+        Runner URL:&nbsp;
+        <input id="runnerUrl" placeholder="http://127.0.0.1:8765" style="width:180px" />
+      </span>
+      <button id="runnerTestBtn" class="btn small">Connect</button>
+      <button id="getRunnerBtn" class="btn small">Get Runner</button>
+
+      <div class="toolbar-right" style="margin-left:auto; display:flex; align-items:center; gap:10px;">
+        <span class="zoom-badge" id="zoomLabel">100%</span>
+        <button id="zoomOutBtn" class="btn small">–</button>
+        <button id="zoomResetBtn" class="btn small">Reset</button>
+        <button id="zoomInBtn" class="btn small">+</button>
+        <span class="hint">Drag with <b>Space</b> or Middle-mouse to pan. Ctrl/⌘ + Wheel to zoom. <span class="status-dot" id="watchStatus"></span></span>
+      </div>
+    </div>
+
+    <aside class="side">
+      <div class="section-title">Detected Functions</div>
+      <div id="funcList" class="list"></div>
+    </aside>
+
+    <main class="main">
+      <div id="canvas" class="canvas">
+        <div id="nodeLayer" class="node-layer"></div>
+        <svg id="wireSvg"></svg>
+      </div>
+    </main>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+<script>
+/* ===== Utils ===== */
+function toast(msg, ms=2200){ const t=document.getElementById('toast'); t.textContent=msg; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'), ms); }
+function truncate(s,n){ return s.length<=n? s : s.slice(0,n-1)+'…'; }
+function escapeHtml(s){ return s.replace(/[&<>"']/g, (ch)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch])); }
+function supportsFSA(){ return !!(window.isSecureContext && 'showDirectoryPicker' in window); }
+function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+function downloadText(name, text){
+  const blob = new Blob([text], {type:'text/plain'});
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name; a.click(); URL.revokeObjectURL(a.href);
+}
+
+/* ===== DOM ===== */
+const nodeLayer = document.getElementById('nodeLayer');
+const canvasEl  = document.getElementById('canvas');
+const wireSvg   = document.getElementById('wireSvg');
+const funcList  = document.getElementById('funcList');
+const fileInput = document.getElementById('fileInput');
+const fileName  = document.getElementById('fileName');
+const addVenvBtn= document.getElementById('addVenvBtn');
+const venvPicker= document.getElementById('venvPicker');
+const addDisplayBtn = document.getElementById('addDisplayBtn');
+const addInputBtn   = document.getElementById('addInputBtn');
+const exportBtn     = document.getElementById('exportBtn');
+const runBtn        = document.getElementById('runBtn');
+const watchToggle   = document.getElementById('watchToggle');
+const watchStatus   = document.getElementById('watchStatus');
+const runnerUrlInput= document.getElementById('runnerUrl');
+const runnerTestBtn = document.getElementById('runnerTestBtn');
+const getRunnerBtn  = document.getElementById('getRunnerBtn');
+const zoomLabel     = document.getElementById('zoomLabel');
+const zoomOutBtn    = document.getElementById('zoomOutBtn');
+const zoomInBtn     = document.getElementById('zoomInBtn');
+const zoomResetBtn  = document.getElementById('zoomResetBtn');
+
+/* ===== State ===== */
+let sources = []; // {id, filename, language, text}
+let parsed  = [];
+let currentSourceId = null;
+
+let nodeSeq=1, venvSeq=1, wireSeq=1;
+const GRID = 24;
+
+const portMap = new Map();
+const connections = [];
+const portValues = new Map();
+const venvs = new Map();
+
+let runnerUrl = localStorage.getItem('bp_runner_url') || '';
+
+/* ===== Viewport (zoom & pan) ===== */
+const viewport = { scale: 1, panX: 0, panY: 0 };
+function applyViewport(){
+  nodeLayer.style.transform = `translate(${viewport.panX}px, ${viewport.panY}px) scale(${viewport.scale})`;
+  zoomLabel.textContent = Math.round(viewport.scale*100)+'%';
+  updateAllWires();
+}
+function screenToWorld(clientX, clientY){
+  const r = canvasEl.getBoundingClientRect();
+  const sx = clientX - r.left - viewport.panX;
+  const sy = clientY - r.top  - viewport.panY;
+  return { x: sx / viewport.scale, y: sy / viewport.scale };
+}
+function worldToScreen(x, y){
+  const r = canvasEl.getBoundingClientRect();
+  return { x: r.left + viewport.panX + x*viewport.scale, y: r.top + viewport.panY + y*viewport.scale };
+}
+
+/* Mouse wheel zoom (Ctrl/⌘ + wheel) */
+canvasEl.addEventListener('wheel', (e)=>{
+  if (!(e.ctrlKey || e.metaKey)) return; // only when modifier pressed
+  e.preventDefault();
+  const focus = screenToWorld(e.clientX, e.clientY);
+  const factor = Math.pow(1.0015, -e.deltaY);
+  const prev = viewport.scale;
+  viewport.scale = clamp(prev * factor, 0.25, 4);
+  const rect = canvasEl.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  viewport.panX = mx - focus.x * viewport.scale;
+  viewport.panY = my - focus.y * viewport.scale;
+  applyViewport();
+}, {passive:false});
+
+/* Pan: middle mouse OR hold Space + left mouse */
+let spaceDown=false, panning=false, panStart={x:0,y:0}, panAtStart={x:0,y:0};
+document.addEventListener('keydown', (e)=>{ if(e.code==='Space'){ spaceDown=true; canvasEl.classList.add('space-ready'); e.preventDefault(); }});
+document.addEventListener('keyup', (e)=>{ if(e.code==='Space'){ spaceDown=false; canvasEl.classList.remove('space-ready'); }});
+canvasEl.addEventListener('pointerdown', (e)=>{
+  const isMiddle = e.button===1;
+  const isSpaceLeft = e.button===0 && spaceDown;
+  if(!(isMiddle||isSpaceLeft)) return;
+  panning=true; panStart={x:e.clientX,y:e.clientY}; panAtStart={x:viewport.panX,y:viewport.panY};
+  canvasEl.classList.add('panning','active');
+  e.preventDefault();
+});
+window.addEventListener('pointermove', (e)=>{
+  if(!panning) return;
+  viewport.panX = panAtStart.x + (e.clientX - panStart.x);
+  viewport.panY = panAtStart.y + (e.clientY - panStart.y);
+  applyViewport();
+});
+window.addEventListener('pointerup', ()=>{
+  if(!panning) return;
+  panning=false; canvasEl.classList.remove('active');
+});
+
+/* Zoom buttons */
+zoomInBtn.addEventListener('click', ()=>{ const c=canvasEl.getBoundingClientRect(); const center={x:c.left+c.width/2, y:c.top+c.height/2}; const focus=screenToWorld(center.x,center.y); viewport.scale=clamp(viewport.scale*1.2, 0.25, 4); const rect=canvasEl.getBoundingClientRect(); viewport.panX = (center.x-rect.left) - focus.x*viewport.scale; viewport.panY = (center.y-rect.top)  - focus.y*viewport.scale; applyViewport(); });
+zoomOutBtn.addEventListener('click', ()=>{ const c=canvasEl.getBoundingClientRect(); const center={x:c.left+c.width/2, y:c.top+c.height/2}; const focus=screenToWorld(center.x,center.y); viewport.scale=clamp(viewport.scale/1.2, 0.25, 4); const rect=canvasEl.getBoundingClientRect(); viewport.panX = (center.x-rect.left) - focus.x*viewport.scale; viewport.panY = (center.y-rect.top)  - focus.y*viewport.scale; applyViewport(); });
+zoomResetBtn.addEventListener('click', ()=>{ viewport.scale=1; viewport.panX=0; viewport.panY=0; applyViewport(); });
+
+/* ===== Drag (left-click pick, left-click drop) ===== */
+const Drag = (() => {
+  let active=null, grabDX=0, grabDY=0, dropArmed=false;
+  const armDropSoon = () => { dropArmed=false; requestAnimationFrame(()=>requestAnimationFrame(()=>{ dropArmed=true; })); };
+
+  const move = (e) => {
+    if(!active) return;
+    const mouse = screenToWorld(e.clientX, e.clientY);
+    active.style.left = (mouse.x - grabDX) + 'px';
+    active.style.top  = (mouse.y - grabDY) + 'px';
+    updateAllWires();
+    if (active.classList.contains('node')) assignNodeToMatchingVenv(active);
+  };
+  const drop = (e) => {
+    if(!active) return;
+    const el=active; active=null;
+    // grid snap in world coords unless Shift held
+    if (!(e && e.shiftKey)) {
+      const x=parseFloat(el.style.left||'0'), y=parseFloat(el.style.top||'0');
+      el.style.left = (Math.round(x/GRID)*GRID)+'px';
+      el.style.top  = (Math.round(y/GRID)*GRID)+'px';
+    }
+    el.classList.remove('ghost');
+    updateAllWires();
+    if (el.classList.contains('node')) assignNodeToMatchingVenv(el);
+    if (el.classList.contains('venv')) assignAllNodes();
+  };
+  const pick = (el, e) => {
+    e.preventDefault();
+    const mouse = screenToWorld(e.clientX, e.clientY);
+    const left = parseFloat(el.style.left||'0'), top=parseFloat(el.style.top||'0');
+    grabDX = mouse.x - left; grabDY = mouse.y - top;
+    active=el; el.classList.add('ghost'); move(e);
+    armDropSoon();
+  };
+
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerdown', (e)=>{
+    if (!active) return;
+    if (e.button!==0) return;
+    if (!dropArmed) return;
+    drop(e);
+    e.stopPropagation();
+    e.preventDefault();
+  }, true);
+  window.addEventListener('blur', ()=>{ if(active) { active.classList.remove('ghost'); active=null; } });
+  return { pick };
+})();
+
+/* ===== Parsing ===== */
+function detectLanguage(filename, text) {
+  const ext = (filename.split('.').pop()||'').toLowerCase();
+  if (['py'].includes(ext)) return 'python';
+  if (['cpp','cc','cxx','hpp','hh','h','c','ixx'].includes(ext)) return 'cpp';
+  if (/^\s*def\s+\w+\s*\(/m.test(text)) return 'python';
+  if (/\b(?:int|void|float|double|char|bool|auto)\s+\w+\s*\([^;{]*\)\s*{/m.test(text)) return 'cpp';
+  return 'unknown';
+}
+function parsePythonFunctions(text) {
+  const funcs = [];
+  const headerRe = /^(?:[ \t]*@.*\r?\n)*([ \t]*)def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*(?:->\s*([^\s:]+))?\s*:\s*/gm;
+  function sliceBody(startIdx){ const rest=text.slice(startIdx); const next=rest.search(/^(?:[ \t]*@.*\r?\n)*[ \t]*def\s+/m); return next===-1? text.slice(startIdx): rest.slice(0,next); }
+  function extractDoc(body){ const m=body.match(/^(?:[ \t]*#[^\n]*\r?\n|[ \t]*\r?\n)*[ \t]*[rRuU]{0,2}("""|''')\s*([\s\S]*?)\s*\1/); return m? m[2]:''; }
+  function splitTopLevel(s, sep=','){ const res=[]; let d=0,cur=''; for(const ch of s){ if('([<'.includes(ch)) d++; if(')]>'.includes(ch)) d=Math.max(0,d-1); if(ch===sep&&d===0){ res.push(cur); cur=''; } else cur+=ch; } if(cur.trim()) res.push(cur); return res; }
+  function parseParams(argStr){ const tokens=splitTopLevel(argStr, ','); const inputs=[]; tokens.forEach(tok=>{ let s=tok.trim(); if(!s||s==='/'||s==='*') return; let [left]=s.split('='); left=left.trim(); let name=left, type=''; const i=left.indexOf(':'); if(i!==-1){ name=left.slice(0,i).trim(); type=left.slice(i+1).trim(); } if(name) inputs.push({name, type: type||''}); }); return inputs; }
+  function parseReturns(retAnn, doc){ if(retAnn){ const t=retAnn.trim(); const tuple=t.match(/^(?:typing\.)?Tuple\[(.+)\]$/i); if(tuple) return tuple[1].split(',').map((p,i)=>({name:`out${i+1}`, type:p.trim()})); return [{name:'return', type:t}]; } const rtype=doc.match(/:rtype:\s*([^\n]+)/i); if(rtype) return [{name:'return', type:rtype[1].trim()}]; return [{name:'return', type:''}]; }
+  let m; while((m=headerRe.exec(text))!==null){ const indent=m[1]||''; if(indent.length) continue; const name=m[2], args=m[3]||'', retAnn=(m[4]||'').trim(); const bodyStart=headerRe.lastIndex, body=sliceBody(bodyStart); const doc=extractDoc(body); const inputs=parseParams(args); const outputs=parseReturns(retAnn, doc); funcs.push({lang:'python', name, signature:`def ${name}(${args})${retAnn? ' -> '+retAnn:''}:`, inputs, outputs, doc}); }
+  return funcs;
+}
+function parseCppFunctions(text){
+  const funcs=[];
+  const re=/(?:\/\*\*([\s\S]*?)\*\/\s*)?((?:inline|static|constexpr|virtual|friend|typename|using|extern|consteval|constinit|const)?\s*(?:[\w:<>~*&\s]+?)\s+([A-Za-z_]\w*)\s*\(([^;{}()]*)\)\s*(?:const)?\s*\{)/g;
+  function splitTopLevel(s, sep=','){ const res=[]; let d=0,cur=''; for(const ch of s){ if('([<'.includes(ch)) d++; if(')]>'.includes(ch)) d=Math.max(0,d-1); if(ch===sep&&d===0){ res.push(cur); cur=''; } else cur+=ch; } if(cur.trim()) res.push(cur); return res; }
+  let m; while((m=re.exec(text))!==null){ const doxy=(m[1]||'').trim(), full=(m[2]||'').trim(), name=(m[3]||'').trim(), args=(m[4]||'').trim(); const inputs=splitTopLevel(args).map(t=>{ const s=t.trim(); if(!s) return null; let left=s.split('=')[0].trim(); const parts=left.split(/\s+/); const n=parts[parts.length-1].replace(/[*&]+$/,''); const type=left.slice(0,left.lastIndexOf(n)).trim(); return {name:n, type}; }).filter(Boolean); funcs.push({lang:'cpp', name, signature:full, inputs, outputs:[{name:'return', type:''}], doc:doxy}); }
+  return funcs;
+}
+function inferParentFromInterpreter(p){
+  if(!p) return '';
+  const raw=p.replace(/\\/g,'/'); const low=raw.toLowerCase();
+  let idx=low.lastIndexOf('/scripts/python.exe'); if(idx!==-1){ const v=raw.slice(0,idx); return v.replace(/\/+$/,'').replace(/\/[^/]+$/,''); }
+  idx=low.lastIndexOf('/bin/python'); if(idx!==-1){ const v=raw.slice(0,idx); return v.replace(/\/+$/,'').replace(/\/[^/]+$/,''); }
+  const parts=raw.split('/'); parts.pop(); parts.pop(); return parts.join('/');
+}
+
+/* ===== File load ===== */
+fileInput.addEventListener('change', async (e)=>{
+  const file=e.target.files?.[0]; if(!file) return;
+  fileName.textContent=file.name;
+  const text=await file.text();
+  const lang=detectLanguage(file.name, text);
+  let funcs=[];
+  if (lang==='python') funcs=parsePythonFunctions(text);
+  else if (lang==='cpp') funcs=parseCppFunctions(text);
+  else { alert('Unsupported file/language.'); return; }
+  currentSourceId = 's'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+  sources.push({ id: currentSourceId, filename:file.name, language:lang, text });
+  parsed = funcs.map(f => ({...f, sourceId: currentSourceId}));
+  renderList(parsed, lang);
+});
+function renderList(funcs, lang){
+  funcList.innerHTML='';
+  if(!funcs.length){ funcList.innerHTML=`<div class="func-item"><div class="hint">No functions found.</div></div>`; return; }
+  funcs.forEach((f, idx)=>{
+    const div=document.createElement('div'); div.className='func-item';
+    div.innerHTML = `
+      <div class="func-name">${f.name}</div>
+      <div class="func-sig">${escapeHtml(f.signature)}</div>
+      <div class="func-meta">
+        <span class="chip">${lang.toUpperCase()}</span>
+        <span class="chip">${f.inputs.length} in</span>
+        <span class="chip">${f.outputs.length} out</span>
+      </div>
+      <div class="func-actions"><button class="btn small">Add to Canvas</button></div>`;
+    div.querySelector('button').addEventListener('click', ()=> addFuncNodeToCanvas(f, {x: 120+(idx%3)*40, y: 120+(idx%5)*30}));
+    funcList.appendChild(div);
+  });
+}
+
+/* ===== Nodes / Ports ===== */
+function portEl({ name, type, direction, nodeId, index, disabled=false }) {
+  const wrap=document.createElement('div'); wrap.className=`port ${direction}`; if(disabled) wrap.dataset.disabled='1';
+  const dot=document.createElement('div'); dot.className='dot';
+  const label=document.createElement('div'); label.className='label'; label.textContent=type? `${name}: ${type}` : name;
+  const portId = `${nodeId}:${direction}:${index}:${name}`;
+  wrap.dataset.portId=portId; wrap.dataset.direction=direction; wrap.dataset.nodeId=nodeId; wrap.dataset.portName=name;
+  if(!disabled) wrap.addEventListener('pointerdown', onPortPointerDown);
+  if(direction==='in'){ wrap.appendChild(dot); wrap.appendChild(label); } else { wrap.appendChild(label); wrap.appendChild(dot); }
+  portMap.set(portId, wrap); return wrap;
+}
+function addFuncNodeToCanvas(func, pos){
+  const node=document.createElement('div'); node.className='node'; node.style.left=(pos?.x??120)+'px'; node.style.top=(pos?.y??120)+'px';
+  const nodeId='n'+(nodeSeq++); node.dataset.nodeId=nodeId; node.dataset.kind='func'; node.dataset.lang=func.lang; node.dataset.funcName=func.name; node.dataset.sourceId=func.sourceId;
+
+  const header=document.createElement('div'); header.className='node-header drag-handle';
+  header.innerHTML=`<div class="node-title">${func.name} <span class="venv-badge" style="display:none"></span></div><div class="hint">${func.lang.toUpperCase()}</div>`;
+
+  const body=document.createElement('div'); body.className='node-body';
+  const inCol=document.createElement('div'); inCol.className='ports';
+  const outCol=document.createElement('div'); outCol.className='ports';
+
+  if (!func.inputs.length) inCol.appendChild(portEl({name:'(none)', type:'', direction:'in', nodeId, index:0, disabled:true}));
+  else func.inputs.forEach((inp,i)=> inCol.appendChild(portEl({ ...inp, direction:'in', nodeId, index:i })));
+
+  if (!func.outputs.length) outCol.appendChild(portEl({name:'return', type:'', direction:'out', nodeId, index:0}));
+  else func.outputs.forEach((outp,i)=> outCol.appendChild(portEl({ ...outp, direction:'out', nodeId, index:i })));
+
+  const footer=document.createElement('div'); footer.className='node-footer';
+  footer.textContent = (func.doc||'').trim()? truncate(func.doc.trim(), 200) : 'No docstring/comment.';
+  body.appendChild(inCol); body.appendChild(outCol);
+
+  node.appendChild(header); node.appendChild(body); node.appendChild(footer);
+  nodeLayer.appendChild(node);
+
+  header.addEventListener('pointerdown', (e)=>{ if(e.isPrimary && e.button===0) Drag.pick(node, e); });
+
+  node.querySelectorAll('.port.out').forEach(outP=>{
+    outP.addEventListener('contextmenu', (ev)=>{ ev.preventDefault(); const val=prompt('Inject value (JSON/CSV/number/url):'); if(val==null) return; let v=val; try{ if(val.trim().startsWith('[')||val.trim().startsWith('{')) v=JSON.parse(val); }catch{} portValues.set(outP.dataset.portId, v); propagateValue(outP.dataset.portId); });
+  });
+
+  assignNodeToMatchingVenv(node);
+  updateAllWires();
+}
+addDisplayBtn.addEventListener('click', ()=> addDisplayNode({x:160, y:160}));
+function addDisplayNode(pos){
+  const node=document.createElement('div'); node.className='node'; node.style.left=(pos?.x??160)+'px'; node.style.top=(pos?.y??160)+'px';
+  const nodeId='n'+(nodeSeq++); node.dataset.nodeId=nodeId; node.dataset.kind='display'; node.dataset.lang='python'; node.dataset.displayMode='auto';
+
+  const header=document.createElement('div'); header.className='node-header drag-handle';
+  header.innerHTML=`<div class="node-title">Display <span class="venv-badge" style="display:none"></span></div><div class="hint">PYTHON</div>`;
+
+  const body=document.createElement('div'); body.className='node-body';
+  const inCol=document.createElement('div'); inCol.className='ports';
+  const outCol=document.createElement('div'); outCol.className='ports';
+  inCol.appendChild(portEl({name:'data', type:'', direction:'in', nodeId, index:0}));
+
+  const displayWrap=document.createElement('div'); displayWrap.className='display-wrap';
+  const toolbar=document.createElement('div'); toolbar.className='display-toolbar';
+  toolbar.innerHTML='<select data-role="mode"><option value="auto">Auto</option><option value="plot">Plot</option><option value="image">Image</option><option value="table">Table</option><option value="json">JSON</option></select> <button class="btn small" data-act="clear">Clear</button>';
+  const slot=document.createElement('div'); slot.className='display-slot'; slot.textContent='Wire something here or press Run.';
+  displayWrap.appendChild(toolbar); displayWrap.appendChild(slot);
+
+  toolbar.querySelector('[data-act="clear"]').addEventListener('click', ()=>{ slot.innerHTML=''; slot.textContent='Cleared.'; node._lastEnvelope=null; });
+  toolbar.querySelector('[data-role="mode"]').addEventListener('change', ()=>{ node.dataset.displayMode = toolbar.querySelector('[data-role="mode"]').value; if(node._lastEnvelope) renderEnvelopeToSlot(slot, node._lastEnvelope, node.dataset.displayMode); });
+
+  body.appendChild(inCol); body.appendChild(outCol); body.appendChild(displayWrap);
+  const footer=document.createElement('div'); footer.className='node-footer'; footer.textContent='View mode can render arrays as images (grayscale).';
+
+  node.appendChild(header); node.appendChild(body); node.appendChild(footer);
+  nodeLayer.appendChild(node);
+  header.addEventListener('pointerdown', (e)=>{ if(e.isPrimary && e.button===0) Drag.pick(node, e); });
+
+  node._displaySlot = slot;
+  assignNodeToMatchingVenv(node);
+  updateAllWires();
+}
+addInputBtn.addEventListener('click', ()=> addInputNode({x:200,y:140}));
+function addInputNode(pos){
+  const node=document.createElement('div'); node.className='node'; node.style.left=(pos?.x??200)+'px'; node.style.top=(pos?.y??140)+'px';
+  const nodeId='n'+(nodeSeq++); node.dataset.nodeId=nodeId; node.dataset.kind='input'; node.dataset.lang='generic';
+
+  const header=document.createElement('div'); header.className='node-header drag-handle';
+  header.innerHTML=`<div class="node-title">Input</div><div class="hint">SOURCE</div>`;
+
+  const body=document.createElement('div'); body.className='node-body';
+  const inCol=document.createElement('div'); inCol.className='ports';
+  const outCol=document.createElement('div'); outCol.className='ports';
+
+  const out=portEl({name:'value', type:'', direction:'out', nodeId, index:0});
+  outCol.appendChild(out);
+
+  const wrap=document.createElement('div'); wrap.className='input-wrap';
+  wrap.innerHTML=`
+    <div class="input-controls">
+      <select data-role="type">
+        <option value="int">Integer</option>
+        <option value="float">Float</option>
+        <option value="string">String</option>
+        <option value="array">Number Array</option>
+        <option value="jsoncsv">JSON/CSV</option>
+        <option value="image">Image URL</option>
+        <option value="video">Video URL</option>
+      </select>
+      <input data-role="text" placeholder="Enter value…" style="min-width:180px" />
+      <button class="btn small" data-role="send">Send</button>
+    </div>
+    <div class="input-preview" data-role="preview">—</div>`;
+  body.appendChild(inCol); body.appendChild(outCol); body.appendChild(wrap);
+
+  const footer=document.createElement('div'); footer.className='node-footer'; footer.textContent='Provide a value and click Send.';
+  node.appendChild(header); node.appendChild(body); node.appendChild(footer); nodeLayer.appendChild(node);
+  header.addEventListener('pointerdown', (e)=>{ if(e.isPrimary&&e.button===0) Drag.pick(node, e); });
+
+  const sel=wrap.querySelector('[data-role="type"]');
+  const txt=wrap.querySelector('[data-role="text"]');
+  const send=wrap.querySelector('[data-role="send"]');
+  const preview=wrap.querySelector('[data-role="preview"]');
+
+  send.addEventListener('click', ()=>{
+    const t=sel.value; let value=txt.value;
+    try{
+      if(t==='int') value=parseInt(value,10);
+      else if(t==='float') value=parseFloat(value);
+      else if(t==='array') value=value.split(/[\s,]+/).filter(Boolean).map(Number).filter(v=>!Number.isNaN(v));
+    }catch{}
+    node._currentValue = value;
+    portValues.set(out.dataset.portId, value);
+    preview.textContent = `Sent: ${String(value).slice(0,80)}${String(value).length>80?'…':''}`;
+    propagateValue(out.dataset.portId);
+  });
+
+  updateAllWires();
+}
+
+/* ===== Venvs ===== */
+addVenvBtn.addEventListener('click', ()=> venvPicker.click());
+venvPicker.addEventListener('change', async (e)=>{
+  const files=Array.from(e.target.files||[]); if(!files.length) return;
+  const first=files[0]; const rel=first.webkitRelativePath||first.name; const rootName=rel.split('/')[0];
+
+  let version='unknown';
+  const cfg=files.find(f=> (f.webkitRelativePath||'').endsWith('pyvenv.cfg'));
+  if(cfg){ const txt=await cfg.text(); const m=txt.match(/^\s*version\s*=\s*([^\r\n]+)/mi); if(m) version=m[1].trim(); }
+
+  const pkgSet=new Set();
+  for(const f of files){
+    const p=f.webkitRelativePath||'';
+    const m=p.match(/site-packages\/([^/]+)\.dist-info\//i) || p.match(/Lib\/site-packages\/([^/]+)\.dist-info\//i);
+    if(m){ let base=m[1]; base=base.replace(/-\d[\w.\-+]*$/,''); pkgSet.add(base); }
+  }
+
+  const venvId='v'+(venvSeq++);
+  const meta={ id: venvId, rootName, version, language:'python', packages:pkgSet };
+  const el=addVenvBox(meta);
+  venvs.set(venvId, {...meta, el});
+  venvPicker.value='';
+});
+function addVenvBox(meta){
+  const el=document.createElement('div'); el.className='venv'; el.dataset.venvId=meta.id; el.dataset.language=meta.language||'python';
+  const header=document.createElement('div'); header.className='venv-header drag-handle';
+  header.innerHTML=`
+    <div class="venv-title">venv: ${escapeHtml(meta.rootName)} <span class="venv-meta">Python ${escapeHtml(meta.version)}</span></div>
+    <div>
+      <button class="btn small" data-act="interp">Interpreter</button>
+      <button class="btn small" data-act="linkdir">Link Parent Dir</button>
+      <button class="btn small" data-act="pkgs">Packages</button>
+    </div>`;
+  const body=document.createElement('div'); body.className='venv-body';
+  const info=document.createElement('div'); info.className='venv-info';
+  info.innerHTML=`<h4>Installed packages (${meta.packages.size})</h4><ul>${[...meta.packages].sort().map(p=>`<li>${escapeHtml(p)}</li>`).join('')||'<li><em>Unknown</em></li>'}</ul>`;
+  const hint=document.createElement('div'); hint.className='venv-footer-hint'; hint.textContent='Place Python nodes fully inside to assign this venv.';
+  const resizer=document.createElement('div'); resizer.className='venv-resize';
+
+  body.appendChild(info); body.appendChild(hint);
+  el.appendChild(header); el.appendChild(body); el.appendChild(resizer);
+  nodeLayer.appendChild(el);
+
+  const btnInterp = header.querySelector('[data-act="interp"]');
+  const btnLink   = header.querySelector('[data-act="linkdir"]');
+  const btnPkgs   = header.querySelector('[data-act="pkgs"]');
+  [btnInterp, btnLink, btnPkgs].forEach(btn=>{
+    btn.addEventListener('pointerdown', (e)=>{ e.stopPropagation(); });
+  });
+
+  btnPkgs.addEventListener('click', (e)=>{ e.stopPropagation(); info.classList.toggle('open'); });
+
+  btnInterp.addEventListener('click', (e)=>{
+    e.stopPropagation();
+    const path = prompt('Absolute path to this venv Python (e.g. D:\\repo\\.venv\\Scripts\\python.exe or /repo/.venv/bin/python):', el.dataset.pythonPath||'');
+    if (path) {
+      el.dataset.pythonPath = path;
+      el.dataset.parentPath = inferParentFromInterpreter(path) || el.dataset.parentPath || '';
+      header.querySelector('.venv-meta').textContent =
+        `Python ${escapeHtml(meta.version)} • ${truncate(path,42)}`;
+      toast('Interpreter path set');
+    }
+  });
+
+  btnLink.addEventListener('click', async (e)=>{
+    e.stopPropagation();
+    const interp = el.dataset.pythonPath || '';
+    const inferredParent = inferParentFromInterpreter(interp);
+
+    if (supportsFSA()) {
+      try{
+        const dir = await window.showDirectoryPicker({id:`parent_${meta.rootName}`});
+        el._parentHandle = dir;
+        el.dataset.parentPath = '';
+        toast('Linked parent directory.');
+        header.querySelector('.venv-meta').textContent = `Python ${escapeHtml(meta.version)} • linked ✓`;
+        return;
+      }catch(err){
+        if (err && err.name === 'AbortError') return;
+        console.warn('Link dir failed:', err);
+        if (inferredParent) {
+          el.dataset.parentPath = inferredParent;
+          toast(`Using parent path (fallback): ${inferredParent}`);
+          header.querySelector('.venv-meta').textContent =
+            `Python ${escapeHtml(meta.version)} • ${truncate(interp,42)} • parent: ${truncate(inferredParent,28)}`;
+          return;
+        }
+        alert(`Could not link folder.\n${err.name||'Error'}: ${err.message||err}`);
+        return;
+      }
+    }
+
+    if (inferredParent) {
+      el.dataset.parentPath = inferredParent;
+      toast(`Using parent path (manual): ${inferredParent}`);
+      header.querySelector('.venv-meta').textContent =
+        `Python ${escapeHtml(meta.version)} • ${truncate(interp,42)} • parent: ${truncate(inferredParent,28)}`;
+    } else {
+      alert('Set the Interpreter first so a parent folder can be inferred, or use Chrome/Edge on http://localhost.');
+    }
+  });
+
+  header.addEventListener('pointerdown', (e)=>{
+    if(!e.isPrimary || e.button!==0) return;
+    if (e.target.closest('button, [role="button"], a, input, select, textarea')) return;
+    Drag.pick(el, e);
+  });
+
+  // Resize (convert delta to world units)
+  resizer.addEventListener('pointerdown', (e)=>{
+    if(!e.isPrimary||e.button!==0) return; e.preventDefault(); e.stopPropagation();
+    const sx=e.clientX, sy=e.clientY; const sr=el.getBoundingClientRect();
+    const startW=parseFloat(getComputedStyle(el).width), startH=parseFloat(getComputedStyle(el).height);
+    const onMove=(ev)=>{
+      const dx=(ev.clientX-sx)/viewport.scale;
+      const dy=(ev.clientY-sy)/viewport.scale;
+      el.style.width = Math.max(220, startW+dx)+'px';
+      el.style.height= Math.max(140, startH+dy)+'px';
+      assignAllNodes(); updateAllWires();
+    };
+    const onUp=()=>{ window.removeEventListener('pointermove',onMove); window.removeEventListener('pointerup',onUp); };
+    window.addEventListener('pointermove',onMove); window.addEventListener('pointerup',onUp);
+  });
+
+  return el;
+}
+function assignNodeToMatchingVenv(node){
+  const lang=(node.dataset.lang||'').toLowerCase();
+  let assigned=null;
+  for(const [id,v] of venvs.entries()){
+    if((v.language||'python')!==lang) continue;
+    if(isNodeFullyInside(node, v.el)){ assigned=v; break; }
+  }
+  const badge=node.querySelector('.venv-badge');
+  if(assigned){ node.dataset.venvId=assigned.id; if(badge){ badge.style.display=''; badge.textContent=`venv: ${assigned.rootName}`; } }
+  else { delete node.dataset.venvId; if(badge){ badge.style.display='none'; badge.textContent=''; } }
+}
+function assignAllNodes(){ Array.from(nodeLayer.querySelectorAll('.node')).forEach(assignNodeToMatchingVenv); }
+function isNodeFullyInside(nodeEl, containerEl){
+  const cRect=canvasEl.getBoundingClientRect(), n=nodeEl.getBoundingClientRect(), c=containerEl.getBoundingClientRect();
+  const nx1=n.left-cRect.left, ny1=n.top-cRect.top, nx2=n.right-cRect.left, ny2=n.bottom-cRect.top;
+  const cx1=c.left-cRect.left, cy1=c.top-cRect.top, cx2=c.right-cRect.left, cy2=c.bottom-cRect.top;
+  return nx1>=cx1 && ny1>=cy1 && nx2<=cx2 && ny2<=cy2;
+}
+
+/* ===== Wires ===== */
+let selectedPort=null, previewPath=null;
+function onPortPointerDown(e){
+  if(!e.isPrimary || e.button!==0) return;
+  const port=e.currentTarget; if(port.dataset.disabled==='1') return; e.preventDefault();
+  if(selectedPort){
+    if(canConnect(selectedPort, port)){ makeConnection(selectedPort, port); clearSelection(); }
+    else { clearSelection(); setSelection(port); beginPreview(e); }
+  } else { setSelection(port); beginPreview(e); }
+}
+function canConnect(a,b){ if(!a||!b||a===b) return false; if(a.dataset.direction===b.dataset.direction) return false; if(a.dataset.nodeId===b.dataset.nodeId) return false; return true; }
+function setSelection(p){ selectedPort=p; p.classList.add('selected'); }
+function clearSelection(){ if(selectedPort) selectedPort.classList.remove('selected'); selectedPort=null; if(previewPath){ wireSvg.removeChild(previewPath); previewPath=null; } }
+function makeConnection(p1,p2){
+  const from = p1.dataset.direction==='out' ? p1 : p2;
+  const to   = p1.dataset.direction==='out' ? p2 : p1;
+  const existing = connections.find(c => c.to === to.dataset.portId);
+  if (existing) { existing.pathEl?.parentNode?.removeChild(existing.pathEl); connections.splice(connections.indexOf(existing),1); }
+  const path=document.createElementNS('http://www.w3.org/2000/svg','path'); path.setAttribute('class','wire'); wireSvg.appendChild(path);
+  const conn={ id:'w'+(wireSeq++), from: from.dataset.portId, to: to.dataset.portId, pathEl: path };
+  connections.push(conn); updateWire(conn);
+  if (portValues.has(from.dataset.portId)) propagateValue(from.dataset.portId);
+}
+function getPortAnchor(portEl){
+  const dot=portEl.querySelector('.dot')||portEl;
+  const rect=dot.getBoundingClientRect(); const cRect=canvasEl.getBoundingClientRect();
+  return {x: rect.left-cRect.left+rect.width/2, y: rect.top-cRect.top+rect.height/2};
+}
+function bezierPath(p1,p2,dir1,dir2){ const dx=Math.max(40, Math.abs(p2.x-p1.x)*0.5); const c1x=p1.x+(dir1==='right'?dx:-dx), c2x=p2.x+(dir2==='left'?-dx:dx); return `M ${p1.x} ${p1.y} C ${c1x} ${p1.y}, ${c2x} ${p2.y}, ${p2.x} ${p2.y}`; }
+function updateWire(c){ const a=portMap.get(c.from), b=portMap.get(c.to); if(!a||!b) return; const p1=getPortAnchor(a), p2=getPortAnchor(b); c.pathEl.setAttribute('d', bezierPath(p1,p2,'right','left')); }
+function updateAllWires(){ for(const c of connections) updateWire(c); }
+function beginPreview(e){
+  if(previewPath) wireSvg.removeChild(previewPath);
+  previewPath=document.createElementNS('http://www.w3.org/2000/svg','path'); previewPath.setAttribute('class','wire preview'); wireSvg.appendChild(previewPath);
+  const move=(ev)=>{ if(!selectedPort||!previewPath) return; const sp=getPortAnchor(selectedPort); const cRect=canvasEl.getBoundingClientRect(); const mouse={x:ev.clientX-cRect.left, y:ev.clientY-cRect.top}; const d=bezierPath(sp, mouse, selectedPort.dataset.direction==='out'?'right':'left', selectedPort.dataset.direction==='out'?'left':'right'); previewPath.setAttribute('d', d); };
+  const cancel=(ev)=>{ if(ev.key==='Escape') cleanup(); };
+  const cancelClick=(ev)=>{ if(!ev.target.closest('.port')) cleanup(); };
+  function cleanup(){ clearSelection(); window.removeEventListener('pointermove',move); window.removeEventListener('keydown',cancel); window.removeEventListener('pointerdown',cancelClick,true); }
+  window.addEventListener('pointermove',move); window.addEventListener('keydown',cancel); window.addEventListener('pointerdown',cancelClick,true);
+}
+
+/* ===== In-app propagation to Display ===== */
+function propagateValue(fromPortId){
+  const value=portValues.get(fromPortId); if(value===undefined) return;
+  const outs=connections.filter(c=>c.from===fromPortId);
+  for(const c of outs){
+    const inEl=portMap.get(c.to); if(!inEl) continue;
+    const node=nodeLayer.querySelector(`.node[data-node-id="${inEl.dataset.nodeId}"]`);
+    if(node && node.dataset.kind==='display' && node._displaySlot){
+      const env = {type:'json', value};
+      node._lastEnvelope = env;
+      renderEnvelopeToSlot(node._displaySlot, env, node.dataset.displayMode || 'auto');
+    }
+  }
+}
+
+/* ===== Display helpers ===== */
+function renderEnvelopeToSlot(slot, env, mode='auto'){
+  slot.innerHTML='';
+  if(env && env.preview && env.preview.kind==='ndarray' && (mode==='image' || (mode==='auto' && Array.isArray(env.preview.shape) && env.preview.shape.length>=2))){
+    try {
+      const {shape, sample} = env.preview;
+      const {canvas, ctx} = ensureCanvas( Math.max(1, shape[1]||shape[0]), Math.max(1, shape[0]) );
+      const data = flattenTo2D(sample, shape);
+      paintGrayscale(ctx, data);
+      slot.appendChild(canvas);
+      return;
+    } catch {}
+  }
+  if (mode==='plot') {
+    let nums = [];
+    if (env.type==='json' && Array.isArray(env.value)) nums = env.value.map(Number).filter(v=>!Number.isNaN(v));
+    if (!nums.length && env.preview && env.preview.kind==='ndarray') {
+      const flat = env.preview.sample||[];
+      nums = flat.map(Number).filter(v=>!Number.isNaN(v));
+    }
+    if (nums.length){ slot.appendChild(renderMiniPlot(nums)); return; }
+  }
+  if (mode==='table') {
+    if (env.type==='json'){
+      const v=env.value;
+      if (typeof v==='string' && /,/.test(v) && /\n/.test(v)) { const rows=v.trim().split(/\r?\n/).map(r=>r.split(',')); slot.appendChild(renderTable(rows)); return; }
+      if (Array.isArray(v) && v.length && typeof v[0]==='object' && !Array.isArray(v[0])){
+        const headers=Array.from(new Set(v.flatMap(o=>Object.keys(o))));
+        const rows=[headers, ...v.map(o=>headers.map(h=>String(o[h]??'')))]; slot.appendChild(renderTable(rows)); return;
+      }
+      if (Array.isArray(v) && Array.isArray(v[0])) { slot.appendChild(renderTable(v)); return; }
+    }
+    if (env.preview && env.preview.kind==='dataframe'){
+      const headers=Array.from(new Set(env.preview.head.flatMap(o=>Object.keys(o))));
+      const rows=[headers, ...env.preview.head.map(o=>headers.map(h=>String(o[h]??'')))]; slot.appendChild(renderTable(rows)); return;
+    }
+  }
+  if (env.type==='json') {
+    const val = env.value;
+    if (typeof val==='string') {
+      if (val.startsWith('blob:') || val.match(/\.(png|jpe?g|gif|webp|bmp|svg|mp4|webm)$/i)) {
+        if (val.match(/\.(mp4|webm)$/i)) { const v=document.createElement('video'); v.controls=true; v.src=val; v.style.maxHeight='300px'; slot.appendChild(v); return; }
+        const img=document.createElement('img'); img.src=val; slot.appendChild(img); return;
+      }
+      if (/,/.test(val) && /\n/.test(val)) { const rows=val.trim().split(/\r?\n/).map(r=>r.split(',')); slot.appendChild(renderTable(rows)); return; }
+      if (mode==='json' || mode==='auto') { const pre=document.createElement('pre'); pre.textContent=val; pre.style.whiteSpace='pre-wrap'; slot.appendChild(pre); return; }
+    }
+    if (Array.isArray(val) && val.every(n=>typeof n==='number')) { slot.appendChild(renderMiniPlot(val)); return; }
+    if (mode==='json' || typeof val==='object') { const pre=document.createElement('pre'); pre.textContent=JSON.stringify(val, null, 2); pre.style.whiteSpace='pre-wrap'; slot.appendChild(pre); return; }
+    const num=Number(val); if(!Number.isNaN(num)){ const big=document.createElement('div'); big.style.fontSize='28px'; big.style.fontWeight='800'; big.textContent=String(num); slot.appendChild(big); return; }
+    const pre=document.createElement('pre'); pre.textContent=String(val); pre.style.whiteSpace='pre-wrap'; slot.appendChild(pre); return;
+  }
+  const pre=document.createElement('pre'); pre.textContent='[binary result]'; slot.appendChild(pre);
+}
+function ensureCanvas(w,h){ const canvas=document.createElement('canvas'); canvas.width=w; canvas.height=h; const ctx=canvas.getContext('2d'); return {canvas, ctx}; }
+function flattenTo2D(sample, shape){
+  const H = Math.max(1, shape[0]||1);
+  const W = Math.max(1, shape[1]||1);
+  const arr = new Array(H); let idx=0;
+  for (let y=0;y<H;y++){ const row=new Array(W); for(let x=0;x<W;x++){ row[x]=sample[idx++] ?? 0; } arr[y]=row; }
+  return arr;
+}
+function paintGrayscale(ctx, matrix){
+  const h=matrix.length, w=matrix[0].length;
+  const imgData = ctx.createImageData(w,h);
+  let min=Infinity, max=-Infinity;
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++){ const v=Number(matrix[y][x]); if(!Number.isNaN(v)){ if(v<min) min=v; if(v>max) max=v; } }
+  const scale = (v)=> {
+    if (Number.isNaN(v)) return 0;
+    if (max===min) return 128;
+    const t=(v-min)/(max-min); return Math.max(0, Math.min(255, Math.floor(t*255)));
+  };
+  let p=0;
+  for(let y=0;y<h;y++){ for(let x=0;x<w;x++){ const g=scale(Number(matrix[y][x])); imgData.data[p++]=g; imgData.data[p++]=g; imgData.data[p++]=g; imgData.data[p++]=255; } }
+  ctx.putImageData(imgData, 0, 0);
+}
+function renderMiniPlot(arr){ const c=document.createElement('canvas'); c.width=480; c.height=200; const ctx=c.getContext('2d'); const w=c.width,h=c.height,p=20; const min=Math.min(...arr),max=Math.max(...arr); const xStep=(w-p*2)/Math.max(1,arr.length-1); const scaleY=(v)=> max===min? h/2 : h-p-((v-min)/(max-min))*(h-p*2); ctx.strokeStyle='#7afcff'; ctx.lineWidth=2; ctx.beginPath(); arr.forEach((v,i)=>{ const x=p+i*xStep,y=scaleY(v); if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y); }); ctx.stroke(); return c; }
+function renderTable(rows){ const t=document.createElement('table'); if(rows.length){ const thead=document.createElement('thead'); const trh=document.createElement('tr'); rows[0].forEach(h=>{ const th=document.createElement('th'); th.textContent=String(h); trh.appendChild(th); }); thead.appendChild(trh); t.appendChild(thead); const tb=document.createElement('tbody'); for(let i=1;i<rows.length;i++){ const tr=document.createElement('tr'); rows[i].forEach(c=>{ const td=document.createElement('td'); td.textContent=String(c); tr.appendChild(td); }); tb.appendChild(tr); } t.appendChild(tb);} return t; }
+
+/* ===== Manifest ===== */
+function buildManifest(){
+  const funcNodes = Array.from(nodeLayer.querySelectorAll('.node[data-kind="func"]'));
+  const usedSourceIds = new Set(funcNodes.map(n=>n.dataset.sourceId));
+  const manifestSources = sources.filter(s=>usedSourceIds.has(s.id));
+
+  const manifestVenvs = Array.from(venvs.values()).map(v=>({
+    id: v.id, language: v.language, name: v.rootName, pythonPath: v.el.dataset.pythonPath || ''
+  }));
+
+  const manifestNodes = [];
+  for(const el of Array.from(nodeLayer.querySelectorAll('.node'))){
+    const id = el.dataset.nodeId;
+    const kind = el.dataset.kind || 'func';
+    if(kind==='input'){
+      manifestNodes.push({ id, type:'input', name:'Input', outputs:['value'], value: el._currentValue ?? null });
+    }else if(kind==='display'){
+      manifestNodes.push({ id, type:'display', name:'Display', inputs:['data'] });
+    }else{
+      const inNames = Array.from(el.querySelectorAll('.port.in')).map(p=>p.dataset.portName);
+      const outNames = Array.from(el.querySelectorAll('.port.out')).map(p=>p.dataset.portName);
+      manifestNodes.push({
+        id, type:'func', language: el.dataset.lang, funcName: el.dataset.funcName,
+        sourceId: el.dataset.sourceId, inputs: inNames, outputs: outNames.length? outNames : ['return'],
+        venvId: el.dataset.venvId || null
+      });
+    }
+  }
+  const manifestEdges = connections.map(c=>{
+    const [fromNode,, , fromName] = c.from.split(':');
+    const [toNode,  , , toName]   = c.to.split(':');
+    return { from:{node:fromNode, port:fromName}, to:{node:toNode, port:toName} };
+  });
+
+  return { version: 2, sources: manifestSources, venvs: manifestVenvs, nodes: manifestNodes, edges: manifestEdges };
+}
+exportBtn.addEventListener('click', ()=>{
+  const manifest = buildManifest();
+  const text = JSON.stringify(manifest, null, 2);
+  const blob = new Blob([text], {type:'application/json'});
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='manifest.json'; a.click(); URL.revokeObjectURL(a.href);
+  toast('Manifest downloaded.');
+});
+
+/* ===== Local Runner (HTTP) ===== */
+runnerUrlInput.value = runnerUrl;
+runnerUrlInput.addEventListener('change', ()=>{ runnerUrl = runnerUrlInput.value.trim(); localStorage.setItem('bp_runner_url', runnerUrl); });
+runnerTestBtn.addEventListener('click', async ()=>{
+  const url=(runnerUrlInput.value||'').trim(); if(!url){ alert('Enter Runner URL first'); return; }
+  try{
+    const r = await fetch(url.replace(/\/+$/,'') + '/healthz', {method:'GET'});
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    toast('Runner connected ✓');
+    runnerUrl = url; localStorage.setItem('bp_runner_url', runnerUrl);
+  }catch(e){ alert('Runner not reachable.\nStart it with: python run_local_runner.py\n'+e); }
+});
+getRunnerBtn.addEventListener('click', ()=>{ downloadText('run_local_runner.py', LOCAL_RUNNER_PY); toast('Saved run_local_runner.py'); });
+
+async function runViaRunner(manifest){
+  const url=(runnerUrlInput.value||'').trim();
+  if(!url) throw new Error('No runner URL set');
+  const payload = { manifest };
+  const r = await fetch(url.replace(/\/+$/,'') + '/run', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(payload)
+  });
+  if(!r.ok){
+    const txt = await r.text().catch(()=>String(r.status));
+    throw new Error('Runner error: '+txt);
+  }
+  const data = await r.json();
+  applyResultsToDisplays(data);
+  toast('Run completed via runner');
+}
+
+/* ===== Old FS Access writers (optional) ===== */
+async function writeFile(handle, name, content){
+  const f = await handle.getFileHandle(name, {create:true});
+  const w = await f.createWritable();
+  await w.write(content); await w.close();
+}
+async function writeIfMissing(handle, name, content){
+  try { await handle.getFileHandle(name, {create:false}); }
+  catch { await writeFile(handle, name, content); }
+}
+function batScript(pythonPath){
+  return `@echo off
+setlocal
+cd /d "%~dp0"
+echo Running blueprint with: ${pythonPath}
+"${pythonPath}" "%~dp0\\run_graph.py" "%~dp0\\manifest.json" --results "%~dp0\\results.json"
+echo.
+echo Done. Press any key to exit...
+pause >nul
+`;
+}
+const shScript = `#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+echo "Running blueprint..."
+python3 "./run_graph.py" "./manifest.json" --results "./results.json"
+echo "Done."
+`;
+
+/* ===== RUN button ===== */
+runBtn.addEventListener('click', async ()=>{
+  const manifest = buildManifest();
+
+  // Prefer the local runner path (no downloads)
+  if ((runnerUrlInput.value||'').trim()){
+    try{
+      await runViaRunner(manifest);
+      return;
+    }catch(e){
+      alert('Run failed via runner: '+e.message);
+      return;
+    }
+  }
+
+  // Otherwise, optional folder writes for manual execution (no auto-downloads)
+  const vList = Array.from(venvs.values());
+  if (!vList.length){ alert('Add at least one venv.'); return; }
+  for(const v of vList){
+    if (!(v.el.dataset.pythonPath)) { alert(`Set Interpreter for venv "${v.rootName}".`); return; }
+    if (!v.el._parentHandle && supportsFSA()){ alert(`Link Parent Dir for venv "${v.rootName}" or set Runner URL.`); return; }
+  }
+
+  // Write files to any linked parent dirs (user can run the .bat/.sh manually)
+  const text = JSON.stringify(manifest, null, 2);
+  for (const v of vList){
+    if (!v.el._parentHandle) continue;
+    try {
+      await writeFile(v.el._parentHandle, 'manifest.json', text);
+      await writeFile(v.el._parentHandle, 'run_graph.py', RUN_GRAPH_PY);
+      await writeFile(v.el._parentHandle, 'exec_py_func.py', EXEC_PY_FUNC);
+      await writeFile(v.el._parentHandle, 'run_blueprint_windows.bat', batScript(v.el.dataset.pythonPath));
+      await writeIfMissing(v.el._parentHandle, 'run_blueprint_posix.sh', shScript);
+      toast(`Wrote manifest & scripts to ${v.rootName}`);
+    } catch (e){ console.error(e); alert('Failed to write files. Use Chrome/Edge and allow folder access.'); return; }
+  }
+
+  startWatchingResults();
+  toast('Files written. Start the script in your venv folder, or set Runner URL for one-click runs.', 4000);
+});
+
+/* ===== Watchers (results.json) ===== */
+let watchTimer = null, lastStamp = 0;
+watchToggle.addEventListener('change', ()=>{ if (watchToggle.checked) startWatchingResults(); else stopWatchingResults(); });
+function startWatchingResults(){
+  if (watchTimer) return;
+  watchToggle.checked = true;
+  watchStatus.style.background = 'var(--ok)';
+  watchTimer = setInterval(async ()=>{
+    const candidates = Array.from(venvs.values()).map(v => v.el._parentHandle).filter(Boolean);
+    if (!candidates.length) return;
+    let newest = null, newestHandle = null;
+    for (const dir of candidates){
+      try{
+        const fh = await dir.getFileHandle('results.json', {create:false});
+        const f = await fh.getFile();
+        if (!newest || f.lastModified > newest.lastModified){ newest = f; newestHandle = fh; }
+      }catch{}
+    }
+    if (newest && newest.lastModified > lastStamp){
+      lastStamp = newest.lastModified;
+      const text = await newest.text();
+      try { const data = JSON.parse(text); applyResultsToDisplays(data); toast('Results loaded'); }
+      catch { console.warn('Invalid results.json'); }
+    }
+  }, 1500);
+}
+function stopWatchingResults(){ if (watchTimer){ clearInterval(watchTimer); watchTimer=null; } watchStatus.style.background = 'var(--warn)'; }
+stopWatchingResults();
+
+/* ===== Apply results ===== */
+function applyResultsToDisplays(results){
+  const displays = Array.from(nodeLayer.querySelectorAll('.node[data-kind="display"]'));
+  for(const d of displays){
+    const inPort = d.querySelector('.port.in');
+    if(!inPort) continue;
+    const edge = connections.find(c => c.to === inPort.dataset.portId);
+    if(!edge) continue;
+    const [srcNode] = edge.from.split(':');
+    const srcPortName = edge.from.split(':')[3];
+    const env = results?.node_results?.[srcNode]?.outputs?.[srcPortName] || results?.node_results?.[srcNode]?.outputs?.return;
+    if(!env) continue;
+    d._lastEnvelope = env;
+    renderEnvelopeToSlot(d._displaySlot, env, d.dataset.displayMode || 'auto');
+  }
+}
+
+/* ===== Keyboard/misc ===== */
+document.addEventListener('keydown', (e)=>{ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='o'){ e.preventDefault(); fileInput.click(); }});
+window.addEventListener('resize', ()=>{ updateAllWires(); assignAllNodes(); });
+
+/* ===== Embedded Python helpers ===== */
+const EXEC_PY_FUNC = `import argparse, base64, importlib.util, json, os, pickle, sys
+from types import ModuleType
+
+def load_module_from_path(path: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location("bp_mod", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Cannot load module from {path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["bp_mod"] = mod
+    spec.loader.exec_module(mod)  # type: ignore[attr-defined]
+    return mod
+
+def decode_value(v):
+    if isinstance(v, dict):
+        t = v.get("type")
+        if t == "pickle":
+            b = base64.b64decode(v["b64"])
+            return pickle.loads(b)
+        if t == "json":
+            return v.get("value")
+    return v
+
+def encode_result(obj):
+    try:
+        json.dumps(obj)
+        return {"type":"json", "value": obj}
+    except Exception:
+        preview = None
+        try:
+            import numpy as np
+            if isinstance(obj, np.ndarray):
+                sample = obj
+                max_elems = 4096
+                if obj.size > max_elems:
+                    sample = obj.reshape(-1)[:min(max_elems, obj.size)]
+                preview = {"kind":"ndarray", "shape": list(obj.shape), "sample": sample.reshape(-1).tolist()}
+        except Exception:
+            pass
+        try:
+            import pandas as pd  # noqa
+            if str(type(obj)).startswith("<class 'pandas.core.frame.DataFrame'>"):
+                df = obj
+                preview = {"kind":"dataframe", "head": df.head(200).to_dict(orient="records")}
+        except Exception:
+            pass
+        try:
+            b = pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL)
+            return {"type":"pickle", "b64": base64.b64encode(b).decode("ascii"), "preview": preview}
+        except Exception:
+            return {"type":"json", "value": repr(obj)}
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--module-path", required=True)
+    ap.add_argument("--func-name", required=True)
+    ap.add_argument("--inputs-json", required=True)
+    args = ap.parse_args()
+
+    mod_dir = os.path.dirname(os.path.abspath(args.module_path))
+    if mod_dir not in sys.path: sys.path.insert(0, mod_dir)
+
+    with open(args.inputs_json, "r", encoding="utf-8") as f:
+        raw_inputs = json.load(f)
+    kwargs = {k: decode_value(v) for k,v in raw_inputs.items()}
+
+    mod = load_module_from_path(args.module_path)
+    fn = getattr(mod, args.func_name, None)
+    if fn is None:
+        raise AttributeError(f"Function {args.func_name} not found in module {args.module_path}")
+
+    result = fn(**kwargs)
+    encoded = encode_result(result)
+    out = {"outputs": {"return": encoded}}
+    print(json.dumps(out))
+
+if __name__ == "__main__":
+    main()
+`;
+
+const RUN_GRAPH_PY = `import argparse, json, os, shutil, subprocess, sys, tempfile
+from collections import defaultdict, deque
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+def err(msg): print(f"[runner] {msg}", file=sys.stderr)
+
+def write_sources(tempdir: Path, sources):
+  id_to_path = {}
+  for s in sources:
+    filename = s.get("filename") or f"{s['id']}.py"
+    safe = "".join(ch for ch in filename if ch.isalnum() or ch in "._-")
+    p = tempdir / safe
+    p.write_text(s["text"], encoding="utf-8")
+    id_to_path[s["id"]] = str(p)
+  return id_to_path
+
+def topo_sort(nodes, edges):
+  node_type = {n["id"]: n["type"] for n in nodes}
+  adj, indeg = defaultdict(list), defaultdict(int)
+  for e in edges:
+    u = e["from"]["node"]; v = e["to"]["node"]
+    if node_type.get(v) in ("func","display"):
+      adj[u].append(v); indeg[v]+=1
+    if u not in indeg: indeg[u]=indeg[u]
+  q=deque([nid for nid in indeg if indeg[nid]==0]); order=[]; seen=set()
+  while q:
+    u=q.popleft()
+    if u in seen: continue
+    seen.add(u); order.append(u)
+    for v in adj[u]:
+      indeg[v]-=1
+      if indeg[v]==0: q.append(v)
+  for n in node_type:
+    if n not in seen: order.append(n)
+  return order
+
+def build_incoming(edges):
+  inc=defaultdict(dict)
+  for e in edges:
+    inc[e["to"]["node"]][e["to"]["port"]] = (e["from"]["node"], e["from"]["port"])
+  return inc
+
+def run_func_node(venv_python, exec_script, module_path, func_name, kwargs, tempdir: Path):
+  in_file = tempdir / f"in_{os.getpid()}_{func_name}.json"
+  with open(in_file, "w", encoding="utf-8") as f:
+    json.dump(kwargs, f)
+  cmd=[venv_python, str(exec_script), "--module-path", module_path, "--func-name", func_name, "--inputs-json", str(in_file)]
+  proc=subprocess.run(cmd, capture_output=True, text=True)
+  if proc.returncode!=0:
+    err(f"Function {func_name} failed:\\nSTDOUT:\\n{proc.stdout}\\nSTDERR:\\n{proc.stderr}")
+    raise RuntimeError(f"Node execution failed for {func_name}")
+  try:
+    data=json.loads(proc.stdout)
+  except Exception as e:
+    err(f"Invalid JSON from exec_py_func.py: {e}\\nRaw:\\n{proc.stdout}")
+    raise
+  return data
+
+def unwrap_for_child(val):
+  if isinstance(val, dict) and val.get("type")=="json":
+    return val.get("value")
+  return val
+
+def main():
+  ap=argparse.ArgumentParser()
+  ap.add_argument("manifest")
+  ap.add_argument("--results", default="results.json")
+  args=ap.parse_args()
+
+  with open(args.manifest, "r", encoding="utf-8") as f:
+    manifest=json.load(f)
+
+  nodes={n["id"]: n for n in manifest["nodes"]}
+  edges=manifest["edges"]
+  venvs={v["id"]: v for v in manifest.get("venvs", [])}
+  node_results={}
+  tmp=Path(tempfile.mkdtemp(prefix="bp_run_"))
+  try:
+    id_to_srcpath=write_sources(tmp, manifest.get("sources", []))
+    exec_script = HERE / "exec_py_func.py"
+    if not exec_script.exists():
+      err("exec_py_func.py not found next to run_graph.py"); sys.exit(2)
+    incoming=build_incoming(edges)
+    order=topo_sort(list(nodes.values()), edges)
+    values=defaultdict(dict)
+
+    for nid in order:
+      n=nodes[nid]; ntype=n["type"]
+      if ntype=="input":
+        v=n.get("value", None)
+        values[nid]["value"]={"type":"json","value":v}
+        node_results[nid]={"outputs":{"value":{"type":"json","value":v}}}
+        continue
+      if ntype=="display":
+        node_results.setdefault(nid, {"outputs":{}})
+        continue
+      if ntype=="func":
+        if n.get("language")!="python":
+          err(f"Skipping non-Python node {nid} ({n.get('language')})")
+          node_results[nid]={"outputs":{"return":{"type":"json","value":None}}}
+          continue
+        venv_id=n.get("venvId")
+        if not venv_id or venv_id not in venvs or not venvs[venv_id].get("pythonPath"):
+          raise RuntimeError(f"Node {nid} requires a Python venv with an interpreter path set.")
+        venv_python=venvs[venv_id]["pythonPath"]
+        src_path=id_to_srcpath[n["sourceId"]]
+        func_name=n["funcName"]
+        kwargs={}
+        for port in n.get("inputs", []):
+          src = incoming.get(nid, {}).get(port)
+          if not src: kwargs[port]=None; continue
+          src_node, src_port = src
+          val = values[src_node].get(src_port) or values[src_node].get("return")
+          if val is None: raise RuntimeError(f"Missing value for {src_node}:{src_port} feeding {nid}:{port}")
+          kwargs[port]=unwrap_for_child(val)
+        result = run_func_node(venv_python, exec_script, src_path, func_name, kwargs, tmp)
+        outs = result.get("outputs", {})
+        values[nid].update(outs)
+        node_results[nid]={"outputs":outs}
+        continue
+
+    out={"node_results": node_results}
+    with open(args.results, "w", encoding="utf-8") as f:
+      json.dump(out, f, indent=2)
+    print(f"[runner] Wrote {args.results}")
+  finally:
+    try: shutil.rmtree(tmp)
+    except Exception: pass
+
+if __name__=="__main__":
+  main()
+`;
+
+/* ===== Lightweight Local Runner (HTTP) to save via "Get Runner" ===== */
+const LOCAL_RUNNER_PY = `#!/usr/bin/env python3
+# Minimal local HTTP runner for the Blueprint UI
+# Start:  python run_local_runner.py --port 8765
+
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+import json, sys, argparse, tempfile, os, shutil, subprocess
+from pathlib import Path
+from collections import defaultdict, deque
+
+def cors_headers(handler):
+    handler.send_header("Access-Control-Allow-Origin", "*")
+    handler.send_header("Access-Control-Allow-Headers", "*")
+    handler.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+
+def topo_sort(nodes, edges):
+    node_type = {n["id"]: n["type"] for n in nodes}
+    adj, indeg = defaultdict(list), defaultdict(int)
+    for e in edges:
+        u = e["from"]["node"]; v = e["to"]["node"]
+        if node_type.get(v) in ("func","display"):
+            adj[u].append(v); indeg[v] += 1
+        if u not in indeg:
+            indeg[u] = indeg[u]
+    q = deque([nid for nid in indeg if indeg[nid] == 0])
+    order, seen = [], set()
+    while q:
+        u = q.popleft()
+        if u in seen:
+            continue
+        seen.add(u); order.append(u)
+        for v in adj[u]:
+            indeg[v] -= 1
+            if indeg[v] == 0:
+                q.append(v)
+    for n in node_type:
+        if n not in seen:
+            order.append(n)
+    return order
+
+def write_sources(tempdir: Path, sources):
+    id_to_path = {}
+    for s in sources:
+        filename = s.get("filename") or f"{s['id']}.py"
+        safe = "".join(ch for ch in filename if ch.isalnum() or ch in "._-")
+        p = tempdir / safe
+        p.write_text(s["text"], encoding="utf-8")
+        id_to_path[s["id"]] = str(p)
+    return id_to_path
+
+# Embedded exec helper (no templating needed)
+EXEC_PY_FUNC = r"""import argparse, base64, importlib.util, json, os, pickle, sys
+from types import ModuleType
+
+def load_module_from_path(path: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location("bp_mod", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Cannot load module from {path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["bp_mod"] = mod
+    spec.loader.exec_module(mod)  # type: ignore[attr-defined]
+    return mod
+
+def decode_value(v):
+    if isinstance(v, dict):
+        t = v.get("type")
+        if t == "pickle":
+            b = base64.b64decode(v["b64"])
+            return pickle.loads(b)
+        if t == "json":
+            return v.get("value")
+    return v
+
+def encode_result(obj):
+    try:
+        json.dumps(obj)
+        return {"type":"json", "value": obj}
+    except Exception:
+        preview = None
+        try:
+            import numpy as np
+            if isinstance(obj, np.ndarray):
+                sample = obj
+                max_elems = 4096
+                if obj.size > max_elems:
+                    sample = obj.reshape(-1)[:min(max_elems, obj.size)]
+                preview = {"kind":"ndarray", "shape": list(obj.shape), "sample": sample.reshape(-1).tolist()}
+        except Exception:
+            pass
+        try:
+            import pandas as pd  # noqa
+            if str(type(obj)).startswith("<class 'pandas.core.frame.DataFrame'>"):
+                df = obj
+                preview = {"kind":"dataframe", "head": df.head(200).to_dict(orient="records")}
+        except Exception:
+            pass
+        try:
+            b = pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL)
+            return {"type":"pickle", "b64": base64.b64encode(b).decode("ascii"), "preview": preview}
+        except Exception:
+            return {"type":"json", "value": repr(obj)}
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--module-path", required=True)
+    ap.add_argument("--func-name", required=True)
+    ap.add_argument("--inputs-json", required=True)
+    args = ap.parse_args()
+
+    mod_dir = os.path.dirname(os.path.abspath(args.module_path))
+    if mod_dir not in sys.path: sys.path.insert(0, mod_dir)
+
+    with open(args.inputs_json, "r", encoding="utf-8") as f:
+        raw_inputs = json.load(f)
+    kwargs = {k: decode_value(v) for k,v in raw_inputs.items()}
+
+    mod = load_module_from_path(args.module_path)
+    fn = getattr(mod, args.func_name, None)
+    if fn is None:
+        raise AttributeError(f"Function {args.func_name} not found in module {args.module_path}")
+
+    result = fn(**kwargs)
+    encoded = encode_result(result)
+    out = {"outputs": {"return": encoded}}
+    print(json.dumps(out))
+
+if __name__ == "__main__":
+    main()
+"""
+
+def write_exec_helper(tempdir: Path):
+    (tempdir / "exec_py_func.py").write_text(EXEC_PY_FUNC, encoding="utf-8")
+
+def unwrap_for_child(val):
+    if isinstance(val, dict) and val.get("type") == "json":
+        return val.get("value")
+    return val
+
+def run_graph(manifest):
+    nodes  = {n["id"]: n for n in manifest["nodes"]}
+    edges  = manifest["edges"]
+    venvs  = {v["id"]: v for v in manifest.get("venvs", [])}
+    node_results = {}
+
+    tmp = Path(tempfile.mkdtemp(prefix="bp_srv_"))
+    try:
+        id_to_srcpath = write_sources(tmp, manifest.get("sources", []))
+        write_exec_helper(tmp)
+
+        incoming = defaultdict(dict)
+        for e in edges:
+            incoming[e["to"]["node"]][e["to"]["port"]] = (e["from"]["node"], e["from"]["port"])
+
+        order  = topo_sort(list(nodes.values()), edges)
+        values = defaultdict(dict)
+
+        for nid in order:
+            n = nodes[nid]; ntype = n["type"]
+            if ntype == "input":
+                v = n.get("value", None)
+                values[nid]["value"] = {"type":"json","value":v}
+                node_results[nid] = {"outputs":{"value":{"type":"json","value":v}}}
+                continue
+            if ntype == "display":
+                node_results.setdefault(nid, {"outputs":{}})
+                continue
+            if ntype == "func":
+                if n.get("language") != "python":
+                    node_results[nid] = {"outputs":{"return":{"type":"json","value":None}}}
+                    continue
+                venv_id = n.get("venvId")
+                if not venv_id or venv_id not in venvs or not venvs[venv_id].get("pythonPath"):
+                    raise RuntimeError(f"Node {nid} requires a Python venv with an interpreter path set.")
+                venv_python = venvs[venv_id]["pythonPath"]
+                src_path    = id_to_srcpath[n["sourceId"]]
+                func_name   = n["funcName"]
+
+                kwargs = {}
+                for port in n.get("inputs", []):
+                    src = incoming.get(nid, {}).get(port)
+                    if not src:
+                        kwargs[port] = None
+                        continue
+                    src_node, src_port = src
+                    val = values[src_node].get(src_port) or values[src_node].get("return")
+                    if val is None:
+                        raise RuntimeError(f"Missing value for {src_node}:{src_port} feeding {nid}:{port}")
+                    kwargs[port] = unwrap_for_child(val)
+
+                in_file = tmp / f"in_{os.getpid()}_{func_name}.json"
+                in_file.write_text(json.dumps(kwargs), encoding="utf-8")
+                cmd = [venv_python, str(tmp/"exec_py_func.py"),
+                       "--module-path", src_path,
+                       "--func-name",   func_name,
+                       "--inputs-json", str(in_file)]
+                proc = subprocess.run(cmd, capture_output=True, text=True)
+                if proc.returncode != 0:
+                    raise RuntimeError(f"Node {nid} failed:\n{proc.stderr or proc.stdout}")
+                data = json.loads(proc.stdout)
+                outs = data.get("outputs", {})
+                values[nid].update(outs)
+                node_results[nid] = {"outputs": outs}
+                continue
+    finally:
+        try: shutil.rmtree(tmp)
+        except Exception: pass
+
+    return {"node_results": node_results}
+
+class Handler(BaseHTTPRequestHandler):
+    def do_OPTIONS(self):
+        self.send_response(204); cors_headers(self); self.end_headers()
+    def do_GET(self):
+        if self.path.startswith("/healthz"):
+            self.send_response(200); cors_headers(self); self.send_header("Content-Type","text/plain"); self.end_headers(); self.wfile.write(b"ok"); return
+        self.send_response(404); cors_headers(self); self.end_headers()
+    def do_POST(self):
+        if self.path.startswith("/run"):
+            try:
+                ln = int(self.headers.get("Content-Length","0"))
+                raw = self.rfile.read(ln)
+                payload = json.loads(raw.decode("utf-8"))
+                manifest = payload.get("manifest") or {}
+                res = run_graph(manifest)
+                out = json.dumps(res).encode("utf-8")
+                self.send_response(200); cors_headers(self)
+                self.send_header("Content-Type","application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers(); self.wfile.write(out)
+            except Exception as e:
+                msg = str(e).encode("utf-8")
+                self.send_response(500); cors_headers(self)
+                self.send_header("Content-Type","text/plain")
+                self.send_header("Content-Length", str(len(msg)))
+                self.end_headers(); self.wfile.write(msg)
+            return
+        self.send_response(404); cors_headers(self); self.end_headers()
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8765)
+    args = ap.parse_args()
+    srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    print(f"[runner] listening on http://127.0.0.1:{args.port}", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+if __name__ == "__main__":
+    main()
+
+`;
+
+/* initialize */
+applyViewport();
+</script>
+</body>
+</html>
